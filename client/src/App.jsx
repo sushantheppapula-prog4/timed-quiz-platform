@@ -2,11 +2,96 @@ import { useEffect, useRef, useState } from 'react';
 import { apiFetch, clearAuth, getUser, setAuth } from './api';
 import './App.css';
 
+// Demo credentials for one-click evaluator login (update if your DB uses different ones)
+const DEMO_ACCOUNTS = {
+  student: { email: 'studentdemo@gmail.com', password: 'password123' },
+  teacher: { email: 'teacherdemo@gmail.com', password: 'password123' },
+};
+
 function formatTime(seconds) {
   const s = Math.max(0, Math.floor(seconds));
   const mins = String(Math.floor(s / 60)).padStart(2, '0');
   const secs = String(s % 60).padStart(2, '0');
   return `${mins}:${secs}`;
+}
+
+function useQuizProctoring({ active, maxStrikes = 3, onMaxStrikes }) {
+  const [strikes, setStrikes] = useState(0);
+  const [warning, setWarning] = useState('');
+  const maxRef = useRef(onMaxStrikes);
+  maxRef.current = onMaxStrikes;
+
+  useEffect(() => {
+    if (!active) {
+      setStrikes(0);
+      setWarning('');
+      return;
+    }
+
+    const addStrike = (reason) => {
+      setStrikes((prev) => {
+        const next = prev + 1;
+        setWarning(`${reason} (${next}/${maxStrikes} warnings)`);
+        if (next >= maxStrikes && maxRef.current) {
+          maxRef.current();
+        }
+        return next;
+      });
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) addStrike('Tab switch detected');
+    };
+    const onBlur = () => {
+      addStrike('Window focus lost');
+    };
+    const blockEvent = (e) => {
+      e.preventDefault();
+      setWarning('Copy, paste, and right-click are disabled during the exam.');
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('copy', blockEvent);
+    document.addEventListener('cut', blockEvent);
+    document.addEventListener('paste', blockEvent);
+    document.addEventListener('contextmenu', blockEvent);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('copy', blockEvent);
+      document.removeEventListener('cut', blockEvent);
+      document.removeEventListener('paste', blockEvent);
+      document.removeEventListener('contextmenu', blockEvent);
+    };
+  }, [active, maxStrikes]);
+
+  return { strikes, maxStrikes, warning };
+}
+
+function exportLeaderboardCSV(title, rows) {
+  const header = ['Rank', 'Student', 'Score', 'Max Score', 'Time'];
+  const csvRows = [
+    header.join(','),
+    ...rows.map((r, i) =>
+      [
+        i + 1,
+        `"${String(r.student_name || '').replace(/"/g, '""')}"`,
+        r.score,
+        r.max_score,
+        formatTime(r.duration_seconds),
+      ].join(',')
+    ),
+  ];
+  const blob = new Blob([csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const safeName = (title || 'leaderboard').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  a.href = url;
+  a.download = `${safeName}-leaderboard.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 function BrandMonogram() {
@@ -226,6 +311,12 @@ export default function App() {
     ],
   });
 
+  const proctor = useQuizProctoring({
+    active: view === 'attempt' && Boolean(activeAttempt) && !submitting,
+    maxStrikes: 3,
+    onMaxStrikes: () => handleSubmitAttempt(true),
+  });
+
   async function loadQuizzes() {
     try {
       setError('');
@@ -278,6 +369,22 @@ export default function App() {
           ? { email: authForm.email, password: authForm.password }
           : authForm;
       const data = await apiFetch(path, { method: 'POST', body: JSON.stringify(body) });
+      setAuth(data.token, data.user);
+      setUser(data.user);
+      setView('dashboard');
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function handleDemoLogin(role) {
+    const creds = DEMO_ACCOUNTS[role];
+    setError('');
+    try {
+      const data = await apiFetch('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify(creds),
+      });
       setAuth(data.token, data.user);
       setUser(data.user);
       setView('dashboard');
@@ -372,7 +479,10 @@ export default function App() {
           time_limit_seconds: Number(newQuiz.time_limit_seconds),
           starts_at: now.toISOString(),
           ends_at: endsAt.toISOString(),
-          questions: newQuiz.questions,
+          questions: newQuiz.questions.map((q) => ({
+            ...q,
+            points: Number(q.points) || 1,
+          })),
         }),
       });
       await loadQuizzes();
@@ -562,6 +672,30 @@ export default function App() {
                 </button>
               </form>
 
+              {authMode === 'login' && (
+                <div style={{ marginTop: 18, paddingTop: 16, borderTop: '1px solid #E6E3DC' }}>
+                  <div className="editorial-eyebrow" style={{ textAlign: 'center', marginBottom: 10 }}>
+                    Quick Demo Access
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => handleDemoLogin('student')}
+                    >
+                      Try as Student
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => handleDemoLogin('teacher')}
+                    >
+                      Try as Teacher
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="auth-card-footer">
                 {authMode === 'login' ? 'New to the platform? ' : 'Already enrolled? '}
                 <button
@@ -746,6 +880,8 @@ export default function App() {
                     <span>Server-enforced timer</span>
                     <span className="meta-sep">·</span>
                     <span>{answeredCount} of {totalAttemptQuestions} answered</span>
+                    <span className="meta-sep">·</span>
+                    <span>Proctoring: {proctor.strikes}/{proctor.maxStrikes} warnings</span>
                   </div>
                 </div>
                 <div className="timer-group">
@@ -762,6 +898,12 @@ export default function App() {
                 />
               </div>
             </div>
+
+            {proctor.warning && (
+              <div className="error" role="alert" style={{ marginBottom: 18 }}>
+                <span>{proctor.warning}</span>
+              </div>
+            )}
 
             {activeAttempt.questions.map((q, idx) => (
               <div key={q.id} className="card" style={{ marginBottom: 18 }}>
@@ -807,7 +949,7 @@ export default function App() {
                 {result.score} / {result.max_score}
               </div>
               <h1 className="result-title">
-                {result.autoSubmitted ? 'Time Up — Auto-Submitted' : 'Quiz Submitted!'}
+                {result.autoSubmitted ? 'Time Up or Max Warnings — Auto-Submitted' : 'Quiz Submitted!'}
               </h1>
               <p className="result-subtitle">Graded securely on the server.</p>
               <div className="result-actions">
@@ -834,7 +976,18 @@ export default function App() {
                   </h1>
                   <p className="page-subtitle">Live rankings from verified server submissions.</p>
                 </div>
-                <span className="quiz-duration-mono">{leaderboard.length} submissions</span>
+                <div className="row" style={{ alignItems: 'center', gap: 12 }}>
+                  <span className="quiz-duration-mono">{leaderboard.length} submissions</span>
+                  {leaderboard.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => exportLeaderboardCSV(leaderboardTitle, leaderboard)}
+                    >
+                      Export CSV
+                    </button>
+                  )}
+                </div>
               </div>
               {leaderboard.length === 0 ? (
                 <div className="empty-state" style={{ border: 'none', borderRadius: 0 }}>
@@ -881,7 +1034,7 @@ export default function App() {
                 <div className="editorial-eyebrow" style={{ marginBottom: 8 }}>Instructor Studio</div>
                 <h1 className="page-title" style={{ fontSize: 30, marginBottom: 6 }}>Create New Quiz</h1>
                 <p className="page-subtitle">
-                  Compose title, duration, prompts, and answer keys in clean editorial layout.
+                  Compose title, duration, question types, points, and answer keys.
                 </p>
               </div>
               <form onSubmit={handleCreateQuiz}>
@@ -921,7 +1074,46 @@ export default function App() {
                   <div key={qi} className="builder-question" style={{ marginBottom: 20 }}>
                     <div className="builder-question-head">
                       <span className="builder-question-title">Question {qi + 1}</span>
-                      <span className="builder-question-meta">{q.points} pt · {q.type}</span>
+                      <div className="row" style={{ alignItems: 'center', gap: 10 }}>
+                        <select
+                          aria-label="Question type"
+                          value={q.type}
+                          onChange={(e) => {
+                            const copy = [...newQuiz.questions];
+                            copy[qi].type = e.target.value;
+                            setNewQuiz({ ...newQuiz, questions: copy });
+                          }}
+                          style={{ width: 'auto', padding: '6px 10px', margin: 0 }}
+                        >
+                          <option value="single">Single Choice</option>
+                          <option value="multi">Multi Select</option>
+                        </select>
+                        <input
+                          type="number"
+                          min="1"
+                          aria-label="Points"
+                          value={q.points}
+                          onChange={(e) => {
+                            const copy = [...newQuiz.questions];
+                            copy[qi].points = e.target.value;
+                            setNewQuiz({ ...newQuiz, questions: copy });
+                          }}
+                          style={{ width: 68, padding: '6px 10px', margin: 0 }}
+                          title="Points"
+                        />
+                        {newQuiz.questions.length > 1 && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            onClick={() => {
+                              const copy = newQuiz.questions.filter((_, idx) => idx !== qi);
+                              setNewQuiz({ ...newQuiz, questions: copy });
+                            }}
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div className="field">
                       <label className="field-label">Question {qi + 1} Prompt</label>
@@ -960,9 +1152,34 @@ export default function App() {
                             />
                             <span>Correct</span>
                           </label>
+                          {q.options.length > 2 && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost"
+                              onClick={() => {
+                                const copy = [...newQuiz.questions];
+                                copy[qi].options = copy[qi].options.filter((_, idx) => idx !== oi);
+                                setNewQuiz({ ...newQuiz, questions: copy });
+                              }}
+                            >
+                              ×
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ marginTop: 8 }}
+                      onClick={() => {
+                        const copy = [...newQuiz.questions];
+                        copy[qi].options.push({ label: '', is_correct: false });
+                        setNewQuiz({ ...newQuiz, questions: copy });
+                      }}
+                    >
+                      + Add Option
+                    </button>
                   </div>
                 ))}
                 <div className="row" style={{ marginTop: 16 }}>
