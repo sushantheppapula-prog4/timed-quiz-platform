@@ -4,8 +4,8 @@ import './App.css';
 
 // Demo credentials for one-click evaluator login (update if your DB uses different ones)
 const DEMO_ACCOUNTS = {
-  student: { email: 'studentdemo@gmail.com', password: 'tryhackme' },
-  teacher: { email: 'teacherdemo@gmail.com', password: 'tryhackme' },
+  student: { email: 'student@demo.com', password: 'tryhackme' },
+  teacher: { email: 'teacher@demo.com', password: 'tryhackme' },
 };
 
 function formatTime(seconds) {
