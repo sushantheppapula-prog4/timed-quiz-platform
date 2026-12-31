@@ -4,6 +4,7 @@ A full-stack, timed online assessment platform built with a luxury white editori
 
 - **Live Demo:** https://timed-quiz-platform-six.vercel.app
 - **Repository:** https://github.com/sushantheppapula-prog4/timed-quiz-platform
+- **Demo Video:**https://www.loom.com/share/1fa07b59a6b54bfab96c749567110366
 
 ---
 
